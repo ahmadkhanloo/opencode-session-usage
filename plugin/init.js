@@ -337,6 +337,8 @@ module.exports = plugin.defineWindow((ctx) => {
     query: "",
     sort: "recent",
     activityOpen: false,
+    range: "week",
+    range: "week",
   };
   const dailyCache = new Map();
   const daily = {
@@ -345,6 +347,7 @@ module.exports = plugin.defineWindow((ctx) => {
     month: { cost: 0, tokens: 0 },
     days: [],
     activity: { tools: [], skills: [], commands: [] },
+    models: { today: [], week: [], month: [] },
   };
   let allTimer = null;
 
@@ -601,35 +604,42 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function recomputeDaily(pointsById) {
     const days = [];
-    for (let offset = 6; offset >= 0; offset -= 1) {
+    for (let offset = 29; offset >= 0; offset -= 1) {
       days.push({ start: dayStart(offset), cost: 0, tokens: 0 });
     }
-    const ms = monthStart();
-    const acc = { month: { cost: 0, tokens: 0 }, week: { cost: 0, tokens: 0 } };
+    const starts = { today: dayStart(0), week: dayStart(6), month: dayStart(29) };
+    const totals = { month: { cost: 0, tokens: 0 }, week: { cost: 0, tokens: 0 }, today: { cost: 0, tokens: 0 } };
+    const modelMaps = { today: new Map(), week: new Map(), month: new Map() };
     for (const points of pointsById.values()) {
       for (const p of points) {
-        if (p.t >= ms) {
-          acc.month.cost += p.cost || 0;
-          acc.month.tokens += sessionTotal(p);
+        const tokens = sessionTotal(p);
+        for (const range of ["today", "week", "month"]) {
+          if (p.t < starts[range]) continue;
+          totals[range].cost += p.cost || 0;
+          totals[range].tokens += tokens;
+          const label = modelLabel(p.model) || "Unknown model";
+          const row = modelMaps[range].get(label) || { label, cost: 0, tokens: 0, calls: 0 };
+          row.cost += p.cost || 0;
+          row.tokens += tokens;
+          row.calls += 1;
+          modelMaps[range].set(label, row);
         }
         for (let i = days.length - 1; i >= 0; i -= 1) {
           if (p.t >= days[i].start) {
             days[i].cost += p.cost || 0;
-            days[i].tokens += sessionTotal(p);
+            days[i].tokens += tokens;
             break;
           }
         }
       }
     }
-    for (const d of days) {
-      acc.week.cost += d.cost;
-      acc.week.tokens += d.tokens;
-    }
-    const last = days[days.length - 1];
-    daily.month = acc.month;
-    daily.week = acc.week;
-    daily.today = { cost: last.cost, tokens: last.tokens };
+    daily.today = totals.today;
+    daily.week = totals.week;
+    daily.month = totals.month;
     daily.days = days;
+    daily.models = Object.fromEntries(Object.entries(modelMaps).map(([key, map]) => [
+      key, Array.from(map.values()).sort((a, b) => b.tokens - a.tokens),
+    ]));
   }
 
   function recomputeActivity(list, eventsById, cutoffWeek) {
@@ -654,9 +664,9 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   async function loadDaily(list, attempt) {
-    const cutoffWeek = dayStart(6);
+    const cutoffWeek = dayStart(29);
     const b = budget();
-    const cutoffFetch = b.monthly > 0 ? Math.min(cutoffWeek, monthStart()) : cutoffWeek;
+    const cutoffFetch = cutoffWeek;
     const recent = list.filter((s) => ((s.time && s.time.updated) || 0) >= cutoffFetch);
     const alive = new Set(recent.map((s) => s.id));
     for (const id of Array.from(dailyCache.keys())) {
@@ -1199,7 +1209,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ]),
       ]);
     }
-    const days = daily.days && daily.days.length ? daily.days : [];
+    const days = daily.days && daily.days.length ? daily.days.slice(-7) : [];
     let maxTok = 0;
     let maxCost = 0;
     for (const d of days) {
@@ -1374,111 +1384,53 @@ module.exports = plugin.defineWindow((ctx) => {
     );
   }
 
-  function allSessionsTab(props) {
-    const a = allState;
-    if (!a.sessions.length) {
-      if (a.status === "error") {
-        return [
-          ui.col(cardProps({ key: "all-error", w: "full", center: true, pad: 24, gap: 10, radius: 14 }), [
-            ui.icon("usage", { size: 26, color: "status-danger" }),
-            ui.text("Could not load sessions", { size: 13, weight: "semibold", color: "text-strong" }),
-            ui.text(a.error || "Unknown error", { size: 11, color: "text-weak", textAlign: "center" }),
-            ui.button({ text: "Try again", variant: "outline", size: "small", onPress: () => refreshAll() }),
-          ]),
-        ];
-      }
-      if (a.dailyReady) return [ui.text(reportStatus(a.error, a.fetchedAt)), ui.text("No sessions found.")];
-      return [
-        ui.col(cardProps({ key: "all-loading", w: "full", center: true, pad: 24, gap: 10, radius: 14 }), [
-          ui.progressBar({ w: 160, indeterminate: true, tone: "accent" }),
-          ui.text("Loading sessions…", { size: 12, color: "text-weak" }),
-        ]),
-      ];
-    }
+  function trendLine(days) {
+    const recent = days.slice(-7);
+    const max = Math.max(1, ...recent.map(d => d.tokens));
+    return ui.row({ key: "trend-line", w: "full", h: 72, gap: 4, align: "end" }, recent.map((d, i) =>
+      ui.col({ key: "trend-" + i, grow: 1, h: "full", align: "center", justify: "end", gap: 3 }, [
+        ui.box({ w: "full", h: Math.max(3, Math.round(d.tokens / max * 58)), radius: 3, fill: "accent" }),
+        ui.text(dayLabel(d.start), { size: 9, color: "text-weak", dir: "ltr" }),
+      ])
+    ));
+  }
 
-    let allCost = 0;
-    let allTokens = 0;
-    for (const s of a.sessions) {
-      allCost += s.cost || 0;
-      allTokens += sessionTotal(s);
-    }
-    const ready = !!a.dailyReady;
-    const b = budget();
-    const meters = [];
-    if (ready && b.daily > 0) meters.push(budgetRow("Today", daily.today.cost, b.daily));
-    if (ready && b.monthly > 0) meters.push(budgetRow("This month", daily.month.cost, b.monthly));
-    const kpis = ui.row({ key: "all-kpis", w: "full", cols: 3, gap: 8 }, [
-      kpiTile("kpi-today", "Today", daily.today.cost, daily.today.tokens, ready),
-      kpiTile("kpi-week", "Last 7 days", daily.week.cost, daily.week.tokens, ready),
-      kpiTile("kpi-all", "Session totals", allCost, allTokens, true),
-    ]);
+  function modelRows(rows) {
+    if (!rows.length) return [ui.text("No model usage in this period.", { size: 11, color: "text-weak" })];
+    const max = Math.max(1, ...rows.map(r => r.tokens));
+    return rows.slice(0, 12).map(row => ui.col({ key: "model-" + row.label, w: "full", gap: 4 }, [
+      ui.row({ w: "full", align: "center", gap: 8 }, [
+        ui.text(row.label, { grow: 1, size: 12, color: "text-strong", truncate: true }),
+        ui.text(fmtShort(row.tokens) + " tokens", { size: 11, mono: true, dir: "ltr" }),
+        ui.text(fmtCost(row.cost), { size: 11, mono: true, dir: "ltr", color: "text-weak" }),
+      ]),
+      ui.progressBar({ value: row.tokens, max, height: 5, tone: "accent" }),
+    ]));
+  }
 
-    const q = String(a.query || "").trim().toLowerCase();
-    let visible = a.sessions.slice();
-    if (q) {
-      visible = visible.filter(
-        (s) => String(s.title || "").toLowerCase().includes(q) || String(s.id || "").toLowerCase().includes(q)
-      );
-    }
-    if (a.sort === "cost") visible.sort((x, y) => (y.cost || 0) - (x.cost || 0));
-    else if (a.sort === "tokens") visible.sort((x, y) => sessionTotal(y) - sessionTotal(x));
-    const matched = visible.length;
-    visible = visible.slice(0, 100);
-
-    const toolbar = ui.col({ key: "all-toolbar", w: "full", gap: 6 }, [
-      ui.field({
-        key: "all-search",
-        w: "full",
-        editor: searchEditor,
-        placeholder: "Search sessions…",
-        icon: "search",
-        clearable: q.length > 0,
-        size: "small",
-      }),
-      ui.segmented({
-        key: "all-sort",
-        w: "full",
-        showLabels: true,
-        value: a.sort,
-        items: [
-          { id: "recent", icon: "clock", label: "Recent" },
-          { id: "cost", icon: "usage", label: "Cost" },
-          { id: "tokens", icon: "layers", label: "Tokens" },
-        ],
-        onChange: (ev) => {
-          const v = ev && ev.value;
-          if (v === "recent" || v === "cost" || v === "tokens") {
-            allState.sort = v;
-            changed.Fire();
-          }
-        },
-      }),
-    ]);
-
-    const listCard = ui.col(cardProps({ key: "all-list", w: "full", pad: 10, gap: 6, radius: 14 }), [
-      sectionHeader(
-        "Sessions",
-        (visible.length < matched ? visible.length + " of " + matched : matched) +
-          (a.sessions.length === 1 ? " session" : " sessions")
-      ),
-      toolbar,
-      visible.length
-        ? ui.col({ key: "all-rows", w: "full", gap: 2 }, visible.map((s) => sessionRow(s, s.id === props.sessionId)))
-        : ui.text("No sessions match your search.", {
-            size: 11,
-            color: "text-weaker",
-            w: "full",
-            textAlign: "center",
-            py: 12,
-          }),
-    ]);
-
+  function allSessionsTab() {
+    const range = allState.range || "week";
+    const totals = daily[range];
+    const title = range === "today" ? "Today" : range === "month" ? "Last 30 days" : "Last 7 days";
     return [
-      ui.text(reportStatus(a.error, a.fetchedAt), { wrap: true, color: a.error || daily.partial ? "status-warning" : "text-weak" }),
-      ui.text(daily.coverage, { wrap: true, size: 11 }),
-      kpis,
-      ...(meters.length ? [ui.col(cardProps({ key: "budget-meters", gap: 12 }), meters)] : []),
-      weekChartCard(), activityCard(), listCard,
+      ui.row({ w: "full", align: "center", gap: 8 }, [
+        ui.text("Usage trends", { size: 15, weight: "semibold", grow: 1 }),
+        ui.segmented({ key: "trend-range", value: range, items: [
+          { id: "today", label: "Today" }, { id: "week", label: "7 days" }, { id: "month", label: "30 days" },
+        ], onChange: ev => { if (["today", "week", "month"].includes(ev && ev.value)) { allState.range = ev.value; changed.Fire(); } } }),
+      ]),
+      ui.col(cardProps({ key: "trend-summary", gap: 8 }), [
+        ui.text(title, { size: 12, color: "text-weak" }),
+        ui.metric({ text: fmt(totals.tokens) + " tokens", value: totals.tokens, size: 25, weight: "bold", dir: "ltr" }),
+        ui.text(fmtCost(totals.cost) + " recorded cost", { size: 11, color: "text-weak", dir: "ltr" }),
+        trendLine(daily.days),
+      ]),
+      ui.col(cardProps({ key: "trend-models", gap: 10 }), [
+        ui.text("Usage by model · " + title, { size: 13, weight: "semibold" }),
+        ...modelRows(daily.models[range] || []),
+      ]),
+      weekChartCard(),
+      activityCard(),
     ];
   }
 
@@ -1520,7 +1472,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const header = ui.row({ key: "header", w: "full", align: "center", gap: 10 }, [
       isAll
         ? ui.col({ grow: 1, gap: 2, minW: 0 }, [
-            ui.text("All sessions", { size: 15, weight: "semibold", color: "text-strong", truncate: true }),
+            ui.text("Usage trends", { size: 15, weight: "semibold", color: "text-strong", truncate: true }),
             ui.text(
               allState.sessions.length
                 ? allState.sessions.length +
@@ -1530,7 +1482,7 @@ module.exports = plugin.defineWindow((ctx) => {
                       : allState.sort === "tokens"
                       ? "by tokens"
                       : "by last activity")
-                : "Cost and tokens across your sessions",
+                : "Recent totals and model trends",
               { size: 11, color: "text-weak", truncate: true }
             ),
           ])
@@ -1567,7 +1519,7 @@ module.exports = plugin.defineWindow((ctx) => {
       items: [
         { id: "summary", label: "Summary", icon: "usage" },
         { id: "turns", label: "Turns", icon: "clock" },
-        { id: "all", label: "Sessions", icon: "layers" },
+        { id: "all", label: "Trends", icon: "layers" },
       ],
       onChange: (ev) => {
         const v = ev && ev.value;
@@ -1584,7 +1536,7 @@ module.exports = plugin.defineWindow((ctx) => {
     });
 
     const body =
-      st.tab === "turns" ? [turnsCard(d, st)] : st.tab === "all" ? allSessionsTab(props) : summaryTab(d, st);
+      st.tab === "turns" ? [turnsCard(d, st)] : st.tab === "all" ? allSessionsTab() : summaryTab(d, st);
 
     const warning = !isAll && (st.error || d.partial)
       ? ui.text((st.error ? "Stale · " + st.error : "Partial message history") + " · " + I18n.Date(d.fetchedAt, "dateTime"), { wrap: true, color: "status-warning" })
@@ -1766,6 +1718,8 @@ module.exports = plugin.defineWindow((ctx) => {
         (allState.dailyReady ? 1 : 0) +
         ":" +
         allState.sort +
+        ":" +
+        allState.range +
         ":" +
         (allState.activityOpen ? 1 : 0) +
         ":" +
