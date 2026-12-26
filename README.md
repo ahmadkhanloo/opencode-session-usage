@@ -12,6 +12,29 @@ opencode plugin add github:ahmadkhanloo/opencode-session-usage#v1.5.1
 
 In **Settings → Extensions → Plugins**, review the plugin permissions and enable it when prompted. Click the token total in a chat header to open Session Usage.
 
+## OpenCode plugin configuration
+
+As an alternative to the CLI, add this entry to the `plugins` array in
+`~/.config/opencode/opencode.json`. Keep your other entries and use only one
+installation method for this plugin.
+
+```json
+{
+  "plugins": ["github:ahmadkhanloo/opencode-session-usage#v1.5.1"]
+}
+```
+
+Restart OpenCode Desktop, then review and enable the plugin in **Settings → Extensions → Plugins**.
+
+## Native OpenCode Desktop integration
+
+This is a GUI plugin for **OpenCode Desktop V2 only**. The [package export](./package.json)
+`./gui-experimental` points to [plugin.toml](./plugin.toml), which declares
+`session-usage` and GUI contract `1.22`. The [Desktop entry point](./init.js)
+uses `plugin.defineWindow` from `@opencode/plugin` and registers its panel with `ctx.AddPanel`.
+
+The window registers a token indicator in `session.header` with `ctx.AddSlot`. Click the token total in a conversation to open the **Token Usage** panel. Expand **Session activity** in **Summary** to see tools and commands for that conversation.
+
 ## Header total
 
 The session-header indicator uses the cumulative token fields returned by the OpenCode session API: input, output, reasoning, cache read, and cache write. It updates after session and message events.
