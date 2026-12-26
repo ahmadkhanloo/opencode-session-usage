@@ -1,0 +1,7 @@
+#:schema ../plugin.schema.json
+id = "session-usage"
+name = "Session Usage"
+version = "1.5.1"
+contract = "1.22"
+entry = "init.js"
+description = "Token and cost usage panel: session summary and turns, usage trends and session activity, budgets and report copy"

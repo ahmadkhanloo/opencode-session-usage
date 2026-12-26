@@ -1,0 +1,23 @@
+{
+  "name": "opencode-session-usage",
+  "version": "1.5.1",
+  "description": "Session tokens, usage trends and per-session activity in OpenCode Desktop V2",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ahmadkhanloo/opencode-session-usage.git"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "opencode-desktop"
+  ],
+  "exports": {
+    "./gui-experimental": "./plugin.toml"
+  },
+  "files": [
+    "init.js",
+    "plugin.toml",
+    "icons"
+  ]
+}

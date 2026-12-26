@@ -244,6 +244,7 @@ module.exports = plugin.defineWindow((ctx) => {
         turnsOpen: false,
         turnsByCost: false,
         detailsOpen: false,
+        activityOpen: false,
       };
       states.set(id, st);
     }
@@ -336,7 +337,6 @@ module.exports = plugin.defineWindow((ctx) => {
     attempt: 0,
     query: "",
     sort: "recent",
-    activityOpen: false,
     range: "week",
     range: "week",
   };
@@ -346,7 +346,6 @@ module.exports = plugin.defineWindow((ctx) => {
     week: { cost: 0, tokens: 0 },
     month: { cost: 0, tokens: 0 },
     days: [],
-    activity: { tools: [], skills: [], commands: [] },
     models: { today: [], week: [], month: [] },
   };
   let allTimer = null;
@@ -480,10 +479,9 @@ module.exports = plugin.defineWindow((ctx) => {
     map.set(key, (map.get(key) || 0) + 1);
   }
 
-  function topEntries(map, limit) {
+  function topEntries(map) {
     return Array.from(map.entries())
-      .sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])))
-      .slice(0, limit);
+      .sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])));
   }
 
   function sessionTotal(s) {
@@ -576,10 +574,8 @@ module.exports = plugin.defineWindow((ctx) => {
       incremental = false;
     }
     const points = incremental ? cached.points.slice(0, cached.pointCount) : [];
-    const events = incremental ? cached.events.slice(0, cached.eventCount) : [];
     let prefixTokens = incremental ? cached.prefixTokens : 0;
     let pointCount = points.length;
-    let eventCount = events.length;
     const last = messages[messages.length - 1];
     for (const m of messages) {
       const t = (m.time && m.time.created) || 0;
@@ -587,16 +583,14 @@ module.exports = plugin.defineWindow((ctx) => {
       if (!t && (m.cost || tokens)) throw new Error("Missing message timestamp");
       if (m === last) {
         pointCount = points.length;
-        eventCount = events.length;
       } else {
         prefixTokens += tokens;
       }
       if (m.cost || tokens) points.push({ t, cost: m.cost, tokens: m.tokens, model: m.model });
-      collectEvents(m, events);
     }
     const totalCost = points.reduce((sum, p) => sum + (p.cost || 0), 0);
     const partial = !matches() || Math.abs(totalCost - (s.cost || 0)) > 0.000001;
-    const result = { updated, points, events, last, partial, pointCount, eventCount, prefixTokens };
+    const result = { updated, points, last, partial, pointCount, prefixTokens };
     if (partial) dailyCache.delete(s.id);
     else dailyCache.set(s.id, result);
     return result;
@@ -642,24 +636,22 @@ module.exports = plugin.defineWindow((ctx) => {
     ]));
   }
 
-  function recomputeActivity(list, eventsById, cutoffWeek) {
+  function sessionActivity(messages) {
     const tools = new Map();
     const skills = new Map();
     const commands = new Map();
-    for (const s of list) {
-      if (((s.time && s.time.updated) || 0) < cutoffWeek) continue;
-      const events = eventsById.get(s.id) || [];
-      for (const ev of events) {
-        if (ev.t < cutoffWeek) continue;
-        incMap(tools, ev.tool);
-        if (ev.skill) incMap(skills, ev.skill);
-        if (ev.cmd) incMap(commands, ev.cmd);
-      }
+    const events = [];
+    for (const message of messages) collectEvents(message, events);
+    for (const event of events) {
+      incMap(tools, event.tool);
+      if (event.skill) incMap(skills, event.skill);
+      if (event.cmd) incMap(commands, event.cmd);
     }
-    daily.activity = {
-      tools: topEntries(tools, 10),
-      skills: topEntries(skills, 6),
-      commands: topEntries(commands, 8),
+    return {
+      total: events.length,
+      tools: topEntries(tools),
+      skills: topEntries(skills),
+      commands: topEntries(commands),
     };
   }
 
@@ -674,7 +666,6 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     const pointsById = new Map();
     let partial = false;
-    const eventsById = new Map();
     let idx = 0;
     async function worker() {
       for (;;) {
@@ -686,7 +677,6 @@ module.exports = plugin.defineWindow((ctx) => {
         const res = await dailyPointsFor(s);
         partial = partial || res.partial;
         pointsById.set(s.id, res.points);
-        eventsById.set(s.id, res.events);
       }
     }
     const workers = [];
@@ -697,7 +687,6 @@ module.exports = plugin.defineWindow((ctx) => {
     daily.coverage = (b.monthly > 0 ? "Month and last 7 days · " : "Last 7 days · ") + coverage(points.filter(p => p.t >= cutoffFetch));
     daily.partial = partial;
     recomputeDaily(pointsById);
-    recomputeActivity(list, eventsById, cutoffWeek);
 
   }
 
@@ -1175,7 +1164,7 @@ module.exports = plugin.defineWindow((ctx) => {
     );
 
     return [
-      hero, details,
+      hero, details, activityCard(d.messages, st),
     ];
   }
 
@@ -1186,86 +1175,6 @@ module.exports = plugin.defineWindow((ctx) => {
     } catch (_e) {
       return "";
     }
-  }
-
-  function legendDot(color, label) {
-    return ui.row({ key: "legend-" + label, align: "center", gap: 4, shrink: false }, [
-      ui.box({ w: 7, h: 7, radius: 4, fill: color, shrink: false }),
-      ui.text(label, { size: 10, color: "text-weaker" }),
-    ]);
-  }
-
-  function weekChartCard() {
-    const header = ui.row({ key: "week-head", w: "full", align: "center", justify: "between", gap: 8 }, [
-      ui.text("Last 7 days", { size: 13, weight: "semibold", color: "text-strong", grow: 1, truncate: true }),
-      legendDot("accent", "Tokens"),
-      legendDot("status-warning", "Cost"),
-    ]);
-    if (!allState.dailyReady) {
-      return ui.col(cardProps({ key: "week-card", pad: 12, gap: 8, radius: 14 }), [
-        header,
-        ui.row({ w: "full", h: 64, align: "center", justify: "center" }, [
-          ui.text("Calculating…", { size: 11, color: "text-weaker" }),
-        ]),
-      ]);
-    }
-    const days = daily.days && daily.days.length ? daily.days.slice(-7) : [];
-    let maxTok = 0;
-    let maxCost = 0;
-    for (const d of days) {
-      if (d.tokens > maxTok) maxTok = d.tokens;
-      if (d.cost > maxCost) maxCost = d.cost;
-    }
-    const BAR_H = 72;
-    const cols = days.map(d => {
-      const tokH = d.tokens > 0 && maxTok > 0 ? Math.max(2, Math.round((d.tokens / maxTok) * BAR_H)) : 0;
-      const costH = d.cost > 0 && maxCost > 0 ? Math.max(2, Math.round((d.cost / maxCost) * BAR_H)) : 0;
-      return ui.col(
-        {
-          key: "week-day-" + d.start,
-          grow: 1,
-          gap: 4,
-          align: "center",
-          help: dayLabel(d.start) + " · " + fmtShort(d.tokens) + " tokens · " + fmtCost(d.cost),
-          label: dayLabel(d.start) + ": " + fmt(d.tokens) + " tokens, " + fmtCost(d.cost),
-        },
-        [
-          ui.row({ w: "full", h: BAR_H, align: "end", justify: "center", gap: 3 }, [
-            ui.box({ key: "t", w: 9, h: tokH, radius: 2, fill: "accent" }),
-            ui.box({ key: "c", w: 9, h: costH, radius: 2, fill: "status-warning" }),
-          ]),
-          ui.text(dayLabel(d.start), { size: 11, color: "text-weak", dir: "ltr" }),
-        ]
-      );
-    });
-    return ui.col(cardProps({ key: "week-card", pad: 12, gap: 8, radius: 14 }), [
-      header,
-      ui.row({ key: "week-bars", w: "full", align: "end", gap: 4 }, cols),
-    ]);
-  }
-
-  function kpiTile(key, label, cost, tokens, ready) {
-    const children = [
-      ui.text(label, { size: 11, color: "text-weak", truncate: true }),
-      ready
-        ? ui.metric({ value: tokens || 0, text: fmtCost(cost), size: 17, weight: "semibold", color: "text-strong", dir: "ltr" })
-        : ui.text("…", { size: 17, weight: "semibold", color: "text-weaker", dir: "ltr" }),
-      ui.text(ready ? fmtShort(tokens) + " tokens" : "calculating…", { size: 11, color: "text-weak", truncate: true }),
-    ];
-    return ui.col(cardProps({ key, w: "full", pad: 10, gap: 5, radius: 14 }), children);
-  }
-
-  function budgetRow(label, cost, maximum) {
-    const ratio = cost / maximum;
-    return ui.col({ key: label, gap: 5, w: "full" }, [
-      ui.row({ w: "full", align: "center", gap: 8, wrap: true }, [
-        ui.text(label, { grow: 1, size: 12, weight: "medium" }),
-        ui.text(fmtCost(cost) + " / " + fmtCost(maximum), { size: 11, mono: true, dir: "ltr" }),
-        ui.text(fmtPct(ratio * 100, 0), { size: 12, color: ratio > 1 ? "status-danger" : "text-weak" }),
-      ]),
-      ui.progressBar({ value: Math.min(cost, maximum), max: maximum, height: 6,
-        tone: ratio > 1 ? "danger" : ratio >= 0.8 ? "warning" : "accent" }),
-    ]);
   }
 
   function activityGroup(title, entries) {
@@ -1283,33 +1192,29 @@ module.exports = plugin.defineWindow((ctx) => {
               })
             )
           )
-        : ui.text("None in the last 7 days.", { size: 10, color: "text-weaker" }),
+        : ui.text("None in this session.", { size: 10, color: "text-weaker" }),
     ]);
   }
 
-  function activityCard() {
-    const act = daily.activity || { tools: [], skills: [], commands: [] };
-    const total = act.tools.reduce((s, e) => s + e[1], 0);
-    const body = !allState.dailyReady
-      ? [ui.text("Calculating…", { size: 11, color: "text-weaker" })]
-      : [
-          activityGroup("Tools", act.tools),
-          activityGroup("Skills loaded", act.skills),
-          activityGroup("Commands run", act.commands),
-        ];
+  function activityCard(messages, st) {
+    const activity = sessionActivity(messages);
     return ui.collapsible(
       {
-        key: "all-activity",
+        key: "session-activity",
         w: "full",
-        title: "Activity (last 7 days)",
-        badge: allState.dailyReady ? String(total) : undefined,
-        open: !!allState.activityOpen,
+        title: "Session activity",
+        badge: String(activity.total),
+        open: !!st.activityOpen,
         onToggle: (ev) => {
-          allState.activityOpen = !!(ev && ev.open);
+          st.activityOpen = !!(ev && ev.open);
           changed.Fire();
         },
       },
-      [ui.col({ key: "all-activity-body", w: "full", pad: 12, gap: 10 }, body)]
+      [ui.col({ w: "full", pad: 12, gap: 10 }, [
+        activityGroup("Tools", activity.tools),
+        activityGroup("Skills loaded", activity.skills),
+        activityGroup("Commands run", activity.commands),
+      ])]
     );
   }
 
@@ -1429,8 +1334,6 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.text("Usage by model · " + title, { size: 13, weight: "semibold" }),
         ...modelRows(daily.models[range] || []),
       ]),
-      weekChartCard(),
-      activityCard(),
     ];
   }
 
@@ -1721,7 +1624,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ":" +
         allState.range +
         ":" +
-        (allState.activityOpen ? 1 : 0) +
+        (st.activityOpen ? 1 : 0) +
         ":" +
         allState.query.length +
         ":" +

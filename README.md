@@ -1,10 +1,16 @@
 # OpenCode Session Usage
 
-A read-only OpenCode Desktop plugin that shows cumulative session tokens, cost, cache mix, turns, model breakdown, all-session usage, seven-day activity, and optional budget alerts.
+A read-only OpenCode Desktop plugin that shows cumulative session tokens, cost, cache mix, turns, model breakdown, recent usage trends, per-session tool, skill and command activity, and optional budget alerts.
 
 ## Install
 
-Copy plugin/ to ~/.config/opencode/plugins/session-usage/. Enable session-usage in OpenCode Desktop Extensions. The plugin requests UI and read-only access only.
+Requires OpenCode Desktop V2 with GUI plugin contract 1.22 or later. Run:
+
+```sh
+opencode plugin add github:ahmadkhanloo/opencode-session-usage#v1.5.1
+```
+
+In **Settings → Extensions → Plugins**, review the plugin permissions and enable it when prompted. Click the token total in a chat header to open Session Usage.
 
 ## Header total
 
@@ -16,4 +22,4 @@ The panel marks stale or partial history, follows API cursors, and never replace
 
 ## Development
 
-plugin/init.js is the Desktop entry point. The plugin uses the OpenCode server API and does not write workspace files.
+init.js is the Desktop entry point. The plugin uses the OpenCode server API and does not write workspace files.
