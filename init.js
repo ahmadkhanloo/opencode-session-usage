@@ -244,7 +244,6 @@ module.exports = plugin.defineWindow((ctx) => {
         turnsOpen: false,
         turnsByCost: false,
         detailsOpen: false,
-        activityOpen: false,
       };
       states.set(id, st);
     }
@@ -429,61 +428,6 @@ module.exports = plugin.defineWindow((ctx) => {
     if (dirty && alertStore) alertStore.Set(next);
   }
 
-  // First program name of a shell command line (PowerShell/cmd tolerant heuristic).
-  function firstProgram(cmd) {
-    const segments = String(cmd).split(/[\r\n;|&]+/);
-    for (const seg of segments) {
-      const s = seg.trim();
-      if (!s) continue;
-      let tok = (s.split(/\s+/)[0] || "").replace(/^["'(]+|["')]+$/g, "");
-      if (!tok || /^[$#@{\-]/.test(tok)) continue;
-      if (/^(if|foreach|for|while|function|param|try|else|elseif|switch|return|exit|using|begin|process|end)$/i.test(tok)) {
-        continue;
-      }
-      const base = tok
-        .split(/[\\/]/)
-        .pop()
-        .replace(/\.(exe|cmd|bat|ps1|com)$/i, "")
-        .toLowerCase();
-      if (/^[a-z0-9_.\-]+$/.test(base)) return base;
-    }
-    return "";
-  }
-
-  function collectEvents(m, events) {
-    const t = (m.time && m.time.created) || 0;
-    const content = m.content;
-    if (!t || !Array.isArray(content)) return;
-    for (const c of content) {
-      if (!c || c.type !== "tool") continue;
-      const name = String(c.name || "").trim();
-      if (!name) continue;
-      const input = (c.state && c.state.input) || {};
-      const ev = { t, tool: name };
-      if (name === "skill") {
-        const id = input.id || input.name || input.skill;
-        if (id) ev.skill = String(id);
-      }
-      if (name === "shell" || name === "bash") {
-        const cmd = input.command || input.cmd;
-        if (typeof cmd === "string") {
-          const prog = firstProgram(cmd);
-          if (prog) ev.cmd = prog;
-        }
-      }
-      events.push(ev);
-    }
-  }
-
-  function incMap(map, key) {
-    map.set(key, (map.get(key) || 0) + 1);
-  }
-
-  function topEntries(map) {
-    return Array.from(map.entries())
-      .sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])));
-  }
-
   function sessionTotal(s) {
     const t = (s && s.tokens) || {};
     const c = t.cache || {};
@@ -637,22 +581,28 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function sessionActivity(messages) {
-    const tools = new Map();
-    const skills = new Map();
-    const commands = new Map();
-    const events = [];
-    for (const message of messages) collectEvents(message, events);
-    for (const event of events) {
-      incMap(tools, event.tool);
-      if (event.skill) incMap(skills, event.skill);
-      if (event.cmd) incMap(commands, event.cmd);
+    const calls = [];
+    for (const message of messages) {
+      if (!Array.isArray(message.content)) continue;
+      for (const part of message.content) {
+        if (!part || part.type !== "tool" || !part.name) continue;
+        const state = part.state || {};
+        const input = state.input || part.input || {};
+        let detail = input.filePath || input.path || input.pattern || input.description;
+        if (part.name === "bash" || part.name === "shell") {
+          detail = input.command || input.cmd || input.description;
+        } else if (part.name === "skill") {
+          detail = input.id || input.name || input.skill;
+        }
+        calls.push({
+          name: part.name,
+          detail: typeof detail === "string" ? detail : "",
+          status: state.status,
+          created: message.time && message.time.created,
+        });
+      }
     }
-    return {
-      total: events.length,
-      tools: topEntries(tools),
-      skills: topEntries(skills),
-      commands: topEntries(commands),
-    };
+    return calls;
   }
 
   async function loadDaily(list, attempt) {
@@ -1164,7 +1114,7 @@ module.exports = plugin.defineWindow((ctx) => {
     );
 
     return [
-      hero, details, activityCard(d.messages, st),
+      hero, details,
     ];
   }
 
@@ -1177,45 +1127,19 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  function activityGroup(title, entries) {
-    return ui.col({ key: "act-" + title, w: "full", gap: 5 }, [
-      ui.text(title, { size: 11, weight: "medium", color: "text-weak" }),
-      entries.length
-        ? ui.row(
-            { w: "full", wrap: true, gap: 6 },
-            entries.map((e) =>
-              ui.badge({
-                key: "act-" + title + "-" + e[0],
-                text: e[0] + " · " + e[1],
-                variant: "subtle",
-                standard: true,
-              })
-            )
-          )
-        : ui.text("None in this session.", { size: 10, color: "text-weaker" }),
-    ]);
-  }
-
-  function activityCard(messages, st) {
-    const activity = sessionActivity(messages);
-    return ui.collapsible(
-      {
-        key: "session-activity",
-        w: "full",
-        title: "Session activity",
-        badge: String(activity.total),
-        open: !!st.activityOpen,
-        onToggle: (ev) => {
-          st.activityOpen = !!(ev && ev.open);
-          changed.Fire();
-        },
-      },
-      [ui.col({ w: "full", pad: 12, gap: 10 }, [
-        activityGroup("Tools", activity.tools),
-        activityGroup("Skills loaded", activity.skills),
-        activityGroup("Commands run", activity.commands),
-      ])]
-    );
+  function activityTab(d) {
+    const calls = sessionActivity(d.messages);
+    if (!calls.length) return [ui.text("No tool calls in loaded messages.", { size: 12 })];
+    return [
+      sectionHeader("Session activity", fmt(calls.length) + " calls"),
+      ...calls.map((call, index) => {
+        const meta = [call.status, call.created && "Message · " + I18n.Date(call.created, "dateTime")];
+        return ui.col(cardProps({ key: "activity-" + index }), [
+          sectionHeader(call.name, meta.filter(Boolean).join(" · ")),
+          ...(call.detail ? [ui.text(call.detail, { size: 12, mono: true, dir: "ltr", wrap: true, w: "full" })] : []),
+        ]);
+      }),
+    ];
   }
 
   function openSession(id) {
@@ -1421,12 +1345,13 @@ module.exports = plugin.defineWindow((ctx) => {
       value: st.tab,
       items: [
         { id: "summary", label: "Summary", icon: "usage" },
+        { id: "activity", label: "Activity" },
         { id: "turns", label: "Turns", icon: "clock" },
         { id: "all", label: "Trends", icon: "layers" },
       ],
       onChange: (ev) => {
         const v = ev && ev.value;
-        if (v === "summary" || v === "turns" || v === "all") {
+        if (v === "summary" || v === "activity" || v === "turns" || v === "all") {
           st.tab = v;
           if (v === "all" && allState.status === "idle") {
             task.defer(() => {
@@ -1439,7 +1364,7 @@ module.exports = plugin.defineWindow((ctx) => {
     });
 
     const body =
-      st.tab === "turns" ? [turnsCard(d, st)] : st.tab === "all" ? allSessionsTab() : summaryTab(d, st);
+      st.tab === "activity" ? activityTab(d) : st.tab === "turns" ? [turnsCard(d, st)] : st.tab === "all" ? allSessionsTab() : summaryTab(d, st);
 
     const warning = !isAll && (st.error || d.partial)
       ? ui.text((st.error ? "Stale · " + st.error : "Partial message history") + " · " + I18n.Date(d.fetchedAt, "dateTime"), { wrap: true, color: "status-warning" })
@@ -1623,8 +1548,6 @@ module.exports = plugin.defineWindow((ctx) => {
         allState.sort +
         ":" +
         allState.range +
-        ":" +
-        (st.activityOpen ? 1 : 0) +
         ":" +
         allState.query.length +
         ":" +

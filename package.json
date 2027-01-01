@@ -1,6 +1,6 @@
 {
   "name": "opencode-session-usage",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "description": "Session tokens, usage trends and per-session activity in OpenCode Desktop V2",
   "license": "MIT",
   "repository": {

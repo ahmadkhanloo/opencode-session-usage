@@ -1,13 +1,13 @@
 # OpenCode Session Usage
 
-A read-only OpenCode Desktop plugin that shows cumulative session tokens, cost, cache mix, turns, model breakdown, recent usage trends, per-session tool, skill and command activity, and optional budget alerts.
+A read-only OpenCode Desktop plugin that shows cumulative session tokens, cost, cache mix, turns, model breakdown, recent usage trends, per-session tool call activity, and optional budget alerts.
 
 ## Install
 
 Requires OpenCode Desktop V2 with GUI plugin contract 1.22 or later. Run:
 
 ```sh
-opencode plugin add github:ahmadkhanloo/opencode-session-usage#v1.5.1
+opencode plugin add github:ahmadkhanloo/opencode-session-usage#v1.5.2
 ```
 
 In **Settings → Extensions → Plugins**, review the plugin permissions and enable it when prompted. Click the token total in a chat header to open Session Usage.
@@ -20,7 +20,7 @@ installation method for this plugin.
 
 ```json
 {
-  "plugins": ["github:ahmadkhanloo/opencode-session-usage#v1.5.1"]
+  "plugins": ["github:ahmadkhanloo/opencode-session-usage#v1.5.2"]
 }
 ```
 
@@ -33,7 +33,7 @@ This is a GUI plugin for **OpenCode Desktop V2 only**. The [package export](./pa
 `session-usage` and GUI contract `1.22`. The [Desktop entry point](./init.js)
 uses `plugin.defineWindow` from `@opencode/plugin` and registers its panel with `ctx.AddPanel`.
 
-The window registers a token indicator in `session.header` with `ctx.AddSlot`. Click the token total in a conversation to open the **Token Usage** panel. Expand **Session activity** in **Summary** to see tools and commands for that conversation.
+The window registers a token indicator in `session.header` with `ctx.AddSlot`. Click the token total in a conversation to open the **Token Usage** panel. Open the **Activity** tab to see individual tool calls for that conversation with their status, detail and timestamp.
 
 ## Header total
 
